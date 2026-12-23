@@ -7,6 +7,8 @@ from readable_utils.ssh_tools import build_ssh_argv
 
 from .models import CommandResult, Machine
 
+SSH_TRIES = 3  # how often one command connects when the tunnel comes up garbled, see tunnel_garbled
+
 
 def _machine_record(machine: Machine) -> dict:
     """A Machine as the inventory-record dict the shared ssh_tools builder takes."""
@@ -32,18 +34,35 @@ def command_argv(machine: Machine, command: str) -> list[str]:
     return build_ssh_argv(_machine_record(machine), command, jump=jump, local_hostname=socket.gethostname())
 
 
+def tunnel_garbled(returncode: int | None, stderr: str) -> bool:
+    """Whether ssh gave up on a garbled greeting.
+
+    A Windows jump host now and then loses the first packet of a tunnel it has
+    just opened, the line where the machine behind it says which ssh it speaks,
+    so ssh reads the next packet as that line and quits. It has not logged in
+    yet, so the command has not run.
+    """
+    return returncode == 255 and "banner exchange" in stderr and "invalid format" in stderr
+
+
 async def run_ssh_command(machine: Machine, command: str, timeout: int = 10) -> CommandResult:
-    """Run a command on a machine. Uses local exec if target is this host, SSH otherwise."""
+    """Run a command on a machine. Uses local exec if target is this host, SSH otherwise.
+
+    Connects again at once when the tunnel through a jump host came up garbled.
+    """
     argv = command_argv(machine, command)
     start = time.monotonic()
 
     try:
-        proc = await asyncio.create_subprocess_exec(
-            *argv,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
-        stdout_bytes, stderr_bytes = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+        for _ in range(SSH_TRIES):
+            proc = await asyncio.create_subprocess_exec(
+                *argv,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            stdout_bytes, stderr_bytes = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+            if not tunnel_garbled(proc.returncode, stderr_bytes.decode(errors="replace")):
+                break
     except asyncio.TimeoutError:
         proc.kill()
         await proc.communicate()

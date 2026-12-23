@@ -148,7 +148,10 @@ of another inventory host to hop through, injected as `ssh -J user@host:port`
 so the chain lives entirely in the inventory, **deliberately not in any
 machine's `~/.ssh/config`**. The hop is skipped automatically when herdstone
 runs on the jump machine itself, and commands targeting *this* machine run
-locally with no ssh at all.
+locally with no ssh at all. A Windows jump host now and then loses the first
+packet of a tunnel it opens, and ssh stops at `banner exchange: ... invalid
+format` before it has logged in; herdstone connects again at once, up to three
+times.
 
 Optional service fields: `scheme` (default `http`), `base_url` (full override),
 `quality_profile` and `root_folder` (preferred add-time defaults; first

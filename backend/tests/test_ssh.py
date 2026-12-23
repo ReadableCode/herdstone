@@ -1,8 +1,16 @@
+import asyncio
 import json
 from pathlib import Path
 
+import pytest
+
+from engine import ssh
 from engine.inventory import parse_inventory
-from engine.ssh import command_argv
+from engine.models import Machine
+from engine.ssh import command_argv, run_ssh_command
+
+GARBLED = "banner exchange: Connection to UNKNOWN port 65535: invalid format"
+UNREACHABLE = "kex_exchange_identification: Connection closed by remote host"
 
 
 def _write_jump_inventory(tmp_path: Path) -> Path:
@@ -47,3 +55,28 @@ def test_local_target_short_circuits_to_shell(tmp_path):
     argv = command_argv(machines[0], "uptime")
     assert argv[0] != "ssh"
     assert argv[-1] == "uptime"
+
+
+@pytest.mark.parametrize(
+    "error, failures, tries, exit_code",
+    [
+        (GARBLED, 1, 2, 0),
+        (GARBLED, 2, 3, 0),
+        (GARBLED, 5, 3, 255),
+        (UNREACHABLE, 5, 1, 255),  # only the garbled tunnel is worth another try
+    ],
+)
+def test_a_garbled_tunnel_is_opened_again_at_once(tmp_path, monkeypatch, error, failures, tries, exit_code):
+    """A stand-in for ssh that fails the first few times it is started, then answers."""
+    opened = tmp_path / "opened"
+    script = (
+        f"echo x >> {opened}; "
+        f"if [ $(wc -l < {opened}) -le {failures} ]; then echo '{error}' >&2; exit 255; fi; echo answer"
+    )
+    monkeypatch.setattr(ssh, "command_argv", lambda machine, command: ["sh", "-c", script])
+    machine = Machine(id="inner-vm", name="inner-vm", hostname="10.0.0.20", user="svc")
+    result = asyncio.run(run_ssh_command(machine, "df"))
+    assert len(opened.read_text().splitlines()) == tries
+    assert result.exit_code == exit_code
+    assert result.stdout.strip() == ("" if exit_code else "answer")
+    assert (error in result.stderr) == bool(exit_code)
